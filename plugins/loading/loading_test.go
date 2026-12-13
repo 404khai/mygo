@@ -139,6 +139,90 @@ func TestMovesInCycles(t *testing.T) {
 	}
 }
 
+func TestFrameRate(t *testing.T) {
+	spinner := Spinner{"Arc", Arc}
+	const fps = 10
+	const interval = 500 * time.Millisecond
+
+	t.Run("pacing", func(t *testing.T) {
+		frames := func(o Options) int {
+			tt := tester(spinner, &o)
+			start := tt.Stats().Frames
+			tt.Advance(interval)
+			return tt.Stats().Frames - start
+		}
+		full := frames(Options{})
+		if full < 30 {
+			t.Errorf("default rate painted %d frames in %v, want at least 30", full, interval)
+		}
+		if got := frames(Options{FrameRate: -1}); got != full {
+			t.Errorf("negative rate painted %d frames, default painted %d", got, full)
+		}
+		if got := frames(Options{FrameRate: fps}); got != 5 {
+			t.Errorf("%d fps painted %d frames in %v, want 5 (default painted %d)", fps, got, interval, full)
+		}
+	})
+
+	t.Run("paused", func(t *testing.T) {
+		paused := ui.NewSignal(false)
+		tt := tester(spinner, &Options{FrameRate: fps, Paused: paused.Get})
+		tt.Advance(300 * time.Millisecond)
+		paused.Set(true)
+		held := at(tt)
+		tt.Advance(interval)
+		if differ(held, tt.Image()) || tt.FrameRequested() || tt.Timers() != 0 {
+			t.Error("paused indicator moved or kept requesting frames")
+		}
+		paused.Set(false)
+		if differ(held, at(tt)) {
+			t.Error("resumed indicator did not start from its paused pose")
+		}
+		tt.Advance(200 * time.Millisecond)
+		if !differ(held, tt.Image()) {
+			t.Error("resumed indicator did not move")
+		}
+	})
+
+	t.Run("reduced motion", func(t *testing.T) {
+		tt := tester(spinner, &Options{FrameRate: fps})
+		tt.Advance(300 * time.Millisecond)
+		moving := tt.Image()
+		tt.SetReduceMotion(true)
+		tt.Advance(100 * time.Millisecond)
+		still := tt.Image()
+		if !differ(moving, still) {
+			t.Error("indicator did not switch to its reduced-motion pose")
+		}
+		tt.Advance(interval)
+		if differ(still, tt.Image()) || tt.FrameRequested() || tt.Timers() != 0 {
+			t.Error("reduced-motion indicator moved or kept requesting frames")
+		}
+	})
+
+	t.Run("with full rate drawing", func(t *testing.T) {
+		draws := 0
+		tt := ui.NewTester(func() {
+			Arc(Options{FrameRate: fps})
+			ui.Box().Style(style.Width(10), style.Height(10)).Draw(func(p *ui.Painter, _ ui.Rect) {
+				draws++
+				p.AnimationFrame()
+			})
+		}, 64, 64)
+		if tt.Timers() != 1 {
+			t.Errorf("with a full-rate drawing, got %d paced timers, want 1", tt.Timers())
+		}
+		start, before := tt.Image(), draws
+		tt.Advance(32 * time.Millisecond)
+		if draws-before < 2 || !tt.FrameRequested() {
+			t.Error("full-rate drawing did not keep requesting and painting frames")
+		}
+		tt.Advance(100 * time.Millisecond)
+		if !differ(start, tt.Image()) {
+			t.Error("paced indicator did not move alongside the full-rate drawing")
+		}
+	})
+}
+
 // Where the desktop asks for less motion, an indicator stands still and
 // asks for no frames.
 func TestReduceMotion(t *testing.T) {

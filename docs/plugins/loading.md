@@ -78,11 +78,12 @@ loading.dev's defaults:
 
 ```go
 loading.Ring(loading.Options{
-	Size:     32,                     // DIPs high: 20 by default
-	Color:    s.Palette.Accent,       // the theme's text color by default
-	Duration: 600 * time.Millisecond, // one cycle: the indicator's own by default
-	Easing:   loading.EaseInOut,
-	Cap:      loading.FlatCap,
+	Size:      32,                     // DIPs high: 20 by default
+	Color:     s.Palette.Accent,       // the theme's text color by default
+	Duration:  600 * time.Millisecond, // one cycle: the indicator's own by default
+	FrameRate: 30,                     // redraws per second: the display's rate by default
+	Easing:    loading.EaseInOut,
+	Cap:       loading.FlatCap,
 })
 ```
 
@@ -94,6 +95,9 @@ loading.Ring(loading.Options{
   a fading dot) in it at their opacity. Zero is the theme's `Text`.
 - **`Duration`** is one cycle of its motion, which differs from one to
   another: 800 ms for `Arc`, 2.4 s for `Slide`.
+- **`FrameRate`** requests a lower redraw rate in frames per second
+  without changing the cycle duration. Zero or less uses the display's
+  rate. A positive rate rounds up to one the display can show evenly.
 - **`Paused`** stops it where it is while it returns true; returning
   false again, it goes on from there. It runs in an effect, so it may read
   signals: `Paused: app.idle.Get`.
@@ -112,10 +116,10 @@ loading.Ring(loading.Options{
 
 ## Motion and accessibility
 
-An indicator paints itself again in each frame while it moves
-(`Painter.AnimationFrame`), and only while it shows: one out of view is
-not painted and asks for none. A frame runs no binding and lays nothing
-out: it paints the indicator and the elements around it.
+An indicator requests frames only while it moves and is visible. It uses
+`Painter.AnimationFrame` by default or `Painter.AnimationFrameRate` for
+a positive `FrameRate`. A lower rate does not slow other animations in
+the window. These frames run no bindings or layout.
 Each starts its cycle as it first shows, as a CSS animation does.
 
 Where the desktop asks for less motion (`Painter.ReduceMotion`:

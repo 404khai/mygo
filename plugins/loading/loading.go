@@ -15,10 +15,10 @@
 // scales it. It draws in the theme's text color unless Options.Color says
 // otherwise, and runs at loading.dev's pace unless Options.Duration says
 // otherwise. It moves without running a binding or laying anything out:
-// its Draw function paints it again in each frame while it shows
-// (ui.Painter.AnimationFrame), and not while it is out of view. Where the
-// desktop asks for less motion it stands still, in loading.dev's pose for
-// reduced motion; Options.Paused stops it where it is.
+// its Draw function requests frames only while it shows, at the display's
+// rate unless Options.FrameRate asks for fewer. Where the desktop asks
+// for less motion it stands still, in loading.dev's pose for reduced
+// motion; Options.Paused stops it where it is.
 //
 // Assistive technology sees a progress indicator of unknown length; name
 // it with Label.
@@ -42,6 +42,10 @@ type Options struct {
 	// Duration is the time of one cycle of the indicator's motion, its
 	// own (as loading.dev's) if 0.
 	Duration time.Duration
+	// FrameRate requests a lower redraw rate in frames per second,
+	// rounded up to a rate the display can show evenly. Zero or less
+	// uses the display's rate. It does not change Duration.
+	FrameRate float32
 	// Paused stops the indicator where it is while it returns true, and
 	// it goes on from there once false again, as CSS's paused
 	// animation-play-state. It runs in an effect: it may read signals,
@@ -208,7 +212,11 @@ func show(c *ui.Context, s *spec, opts []Options) ui.Element {
 			ran := k.held
 			if !k.paused {
 				ran = p.Now().Sub(k.start)
-				p.AnimationFrame()
+				if o.FrameRate > 0 {
+					p.AnimationFrameRate(o.FrameRate)
+				} else {
+					p.AnimationFrame()
+				}
 			}
 			d.cycles = float64(ran) / float64(cycle)
 		}

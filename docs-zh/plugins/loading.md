@@ -69,17 +69,19 @@ for _, sp := range loading.All() {
 
 ```go
 loading.Ring(loading.Options{
-	Size:     32,                     // DIPs high: 20 by default
-	Color:    s.Palette.Accent,       // the theme's text color by default
-	Duration: 600 * time.Millisecond, // one cycle: the indicator's own by default
-	Easing:   loading.EaseInOut,
-	Cap:      loading.FlatCap,
+	Size:      32,                     // DIPs high: 20 by default
+	Color:     s.Palette.Accent,       // the theme's text color by default
+	Duration:  600 * time.Millisecond, // one cycle: the indicator's own by default
+	FrameRate: 30,                     // 每秒重绘帧数，默认使用显示器刷新率
+	Easing:    loading.EaseInOut,
+	Cap:       loading.FlatCap,
 })
 ```
 
 - **`Size`** 是指示器的高度，也是它的宽度，`BouncingDots` 和 `LinearDots` 除外，它们是点组成的行，宽分别是高的 1.15 和 0.9375 倍。元素自身的大小（由它的 `Style` 或父级的布局决定）会缩放绘制内容以居中适应。
 - **`Color`** 指定绘制颜色，较淡的部分（环的轨道、淡出的点）使用同一颜色，但透明度不同。零值使用主题的 `Text`。
 - **`Duration`** 是它运动的一个周期，各指示器不同：`Arc` 为 800 ms，`Slide` 为 2.4 s。
+- **`FrameRate`** 请求较低的重绘帧率（每秒帧数），不改变动画周期。零或负值使用显示器刷新率；正值向上取整到显示器能均匀呈现的帧率。
 - **`Paused`** 返回 true 期间，动画暂停在当前位置；再次返回 false 后从暂停处继续。它在一个 effect 中运行，因此可以读取信号：`Paused: app.idle.Get`。
 - **`Easing`** 控制旋转类指示器（`Arc`、`Atom`、`Clock`、`Comet`、`Dual`、`Orbit`、`Radar`、`Ring`、`Snake`、`Trace`）的速度变化：`Linear` 匀速，`EaseInOut` 在每圈结束时减速，`Stacked` 叠加两者，每周期转两圈，中段加快。
 - **`Cap`** 决定 `Arc`、`Cascade`、`Dual`、`Ring`、`Snake` 和 `Trace` 描边端点的形状：`RoundCap` 或 `FlatCap`。
@@ -89,7 +91,7 @@ loading.Ring(loading.Options{
 
 ## 动效与辅助功能
 
-指示器在运动期间每一帧都重绘自己（`Painter.AnimationFrame`），但仅在可见时如此：视口外的指示器不会被绘制，也不请求帧。一帧不运行任何绑定，也不进行布局：只绘制指示器及其周围的元素。与 CSS 动画一样，每个指示器首次显示时开始计时。
+指示器只在可见且运动时请求重绘。默认使用 `Painter.AnimationFrame`；`FrameRate` 为正值时使用 `Painter.AnimationFrameRate`。较低的帧率不会拖慢窗口内的其他动画。这些帧不会运行绑定或进行布局。与 CSS 动画一样，每个指示器首次显示时开始计时。
 
 当桌面要求减少动效时（`Painter.ReduceMotion`：macOS 的“减弱动态效果”、Windows 的动画效果关闭、GNOME 的动画关闭或 KDE 的动画速度设为“即时”），指示器会停在 loading.dev 为减少动效设定的姿态，例如变暗的点或一圈环，并且不请求帧。
 
