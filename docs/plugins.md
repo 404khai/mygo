@@ -6,6 +6,9 @@ JavaScript package whose functions call them. The app uses the Go half with
 
 ## Official plugins
 
+- **Preferences** (`plugins/preferences`): Go-only storage for small app
+  settings. If `Set` or `Delete` cannot save the file, it returns an error
+  and the previous preferences stay in effect.
 - [Fetch](plugins/fetch.md): a `fetch` that makes HTTP requests from Go,
   with no CORS, any header, streamed bodies and cancellation.
 - [WebSocket](plugins/websocket.md): a `WebSocket` whose connections Go

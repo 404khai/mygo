@@ -4,6 +4,7 @@
 
 ## 官方插件
 
+- **偏好设置**（`plugins/preferences`）：仅供 Go 使用，用于保存少量应用设置。如果 `Set` 或 `Delete` 无法保存文件，则返回错误，原有设置保持不变。
 - [Fetch](plugins/fetch.md)：一个从 Go 发起 HTTP 请求的 `fetch`，没有 CORS 限制，可带任意请求头，支持流式响应体和取消。
 - [WebSocket](plugins/websocket.md)：一个由 Go 建立连接的 `WebSocket`，握手时可带请求头。
 - [SQLite](plugins/sqlite.md)：本地数据库、参数化查询和原子事务，使用由 Zig 编译的 SQLite C 引擎，不需要 cgo。
