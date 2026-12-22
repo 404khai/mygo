@@ -37,7 +37,7 @@ var (
 	msgCMTime              func(obj objc.ID, s objc.SEL) cmTime
 	msgHasNewBuffer        func(obj objc.ID, s objc.SEL, t cmTime) bool
 	msgCopyBuffer          func(obj objc.ID, s objc.SEL, t cmTime, display uintptr) uintptr
-	msgSeek                func(obj objc.ID, s objc.SEL, t, before, after cmTime)
+	msgSeek                func(obj objc.ID, s objc.SEL, t, before, after cmTime, done objc.Block)
 	msgSetFloat32          func(obj objc.ID, s objc.SEL, v float32)
 	msgFloat32             func(obj objc.ID, s objc.SEL) float32
 	msgSetBool             func(obj objc.ID, s objc.SEL, v bool)
@@ -236,18 +236,29 @@ type avEngine struct {
 	quit                 chan struct{}
 	done                 chan struct{}
 
-	// buf is the CVPixelBuffer that Frame last returned, retained, which
-	// the picture Frame made of it keeps its own reference to.
+	// buf is the CVPixelBuffer that Frame last returned, retained, and
+	// pic the picture of it, which keeps its own reference to it.
 	buf  uintptr
+	pic  ui.VideoPicture
 	w, h int
 	// interval is Interval's, which the watching goroutine reads once
 	// the item is ready to play: 0 until it has.
 	interval atomic.Int64
 	// ends counts the times AVFoundation said the item played to its end
 	// (itemPlayedToEnd), and endsSeen, under mu, those the watching
-	// goroutine took, or a seek passed over.
+	// goroutine took, or a seek passed over. AVFoundation may say an end
+	// of the time before a seek after it, as the seek is not done (seeks
+	// counts those) or once it is, and none again as the video plays on
+	// past its end: poll takes an end once no seek is pending and the
+	// item's time reached its duration (fileEnd).
 	ends     atomic.Uint64
 	endsSeen uint64
+	seeks    atomic.Int32
+	// fileEnd is whether the item ends at its duration, as a file's does,
+	// its time at it or past it once it played to its end: the watching
+	// goroutine sets it as it reads the video track, which a stream's
+	// asset has none of, its end short of its duration.
+	fileEnd atomic.Bool
 
 	mu    sync.Mutex
 	wake  func()
@@ -340,6 +351,9 @@ func (e *avEngine) watch() {
 	// for again while none was taken: a frame woken may build before the
 	// output has it at the frame's time, or while none of the window shows.
 	var wokeFirst time.Time
+	// seeking is whether a seek was not done at the last tick: once it is,
+	// the picture there is due, which a paused player gives with no wake.
+	seeking := false
 	for {
 		select {
 		case <-e.quit:
@@ -351,6 +365,11 @@ func (e *avEngine) watch() {
 		before, beforeErr, follows := e.state, e.err, e.follows
 		e.poll()
 		changed := e.state != before || e.err != beforeErr || e.follows != follows
+		inFlight := e.seeks.Load() > 0
+		if seeking && !inFlight {
+			changed = true
+		}
+		seeking = inFlight
 		loading := e.state == ui.VideoLoading
 		wake := e.wake
 		e.mu.Unlock()
@@ -427,7 +446,7 @@ func (e *avEngine) poll() {
 	// of it, at the end of its media, as its playlist may give more time
 	// than its segments hold. An end said as the player paused waits for
 	// it to play again.
-	if n := e.ends.Load(); n != e.endsSeen && e.playing {
+	if n := e.ends.Load(); n != e.endsSeen && e.playing && e.seeks.Load() == 0 && (!e.fileEnd.Load() || e.Position() >= e.Duration()) {
 		e.endsSeen = n
 		if e.loop {
 			e.seek(0)
@@ -480,7 +499,11 @@ func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 		// duration: ready is both.
 		return ui.VideoPicture{}, false, false
 	}
-	if msgHasNewBuffer(e.output, sel("hasNewPixelBufferForItemTime:"), at) {
+	// While a seek is not done, the output's pictures may be of the time
+	// before it, decoded before or played on from there, and nothing
+	// tells those from the one sought: the one showing stays, and the
+	// window looks again once the seek is done (watch).
+	if (e.buf == 0 || e.seeks.Load() == 0) && msgHasNewBuffer(e.output, sel("hasNewPixelBufferForItemTime:"), at) {
 		e.pictured.Store(true)
 		if buf := msgCopyBuffer(e.output, sel("copyPixelBufferForItemTime:itemTimeForDisplay:"), at, 0); buf != 0 {
 			// What drew the last one holds it still (the renderer's
@@ -490,6 +513,9 @@ func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 			}
 			e.buf, changed = buf, true
 			e.w, e.h = int(cvPixelBufferGetWidth(buf)), int(cvPixelBufferGetHeight(buf))
+			// The picture keeps a reference of its own, which it releases
+			// once no renderer draws it.
+			e.pic = PicturePixelBuffer(buf)
 			e.mu.Lock()
 			if e.state == ui.VideoLoading {
 				e.state = ui.VideoReady
@@ -500,9 +526,7 @@ func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 	if e.buf == 0 {
 		return ui.VideoPicture{}, false, false
 	}
-	// The picture keeps a reference of its own, which it releases once no
-	// renderer draws it.
-	return PicturePixelBuffer(e.buf), changed, true
+	return e.pic, changed, true
 }
 
 // videoTrack reads the video track: the interval, half the time a
@@ -524,6 +548,7 @@ func (e *avEngine) videoTrack() (interval time.Duration, noPicture error) {
 		}
 		return interval, nil
 	}
+	e.fileEnd.Store(true)
 	track := send(tracks, "firstObject")
 	if fps := msgFloat32(track, sel("nominalFrameRate")); fps > 1 {
 		// Asked for twice as often, so that a frame shows at the
@@ -612,7 +637,10 @@ func (e *avEngine) Seek(d time.Duration) {
 func (e *avEngine) seek(d time.Duration) {
 	e.endsSeen = e.ends.Load()
 	zero := cmTime{Flags: cmTimeValid, Timescale: 1}
-	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:"), cmTimeOf(d), zero, zero)
+	e.seeks.Add(1)
+	done := objc.NewBlock(func(objc.Block, bool) { e.seeks.Add(-1) })
+	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:completionHandler:"), cmTimeOf(d), zero, zero, done)
+	done.Release()
 }
 
 func (e *avEngine) SetLoop(loop bool) {
@@ -691,7 +719,7 @@ func (e *avEngine) Close() error {
 	pop()
 	if e.buf != 0 {
 		cvBufferRelease(e.buf)
-		e.buf = 0
+		e.buf, e.pic = 0, ui.VideoPicture{}
 	}
 	return nil
 }

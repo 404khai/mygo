@@ -117,6 +117,9 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
                 return r
             }
             w = PluginViewWindow(id: c.id, view: v)
+        } else if DataStores.store(c.store) == nil {
+            r.error = "mygo: cannot create window: its session's store is closed"
+            return r
         } else {
             w = WebWindow(id: c.id, c)
         }
@@ -739,6 +742,19 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         case "warning": notificationHaptic.notificationOccurred(.warning)
         case "error": notificationHaptic.notificationOccurred(.error)
         default: mediumHaptic.impactOccurred()
+        }
+    }
+
+    // The icon's badge, which App.SetBadgeCount sets. A push's badge sets the
+    // same number, so the app can correct one that a missed push left behind.
+    func setAppBadge(_ c: SetAppBadgeCall) {
+        let count = max(0, c.count)
+        if #available(iOS 16.0, *) {
+            UNUserNotificationCenter.current().setBadgeCount(count) { error in
+                if let error { NSLog("mygo: badge: %@", error.localizedDescription) }
+            }
+        } else {
+            UIApplication.shared.applicationIconBadgeNumber = count
         }
     }
 

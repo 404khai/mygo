@@ -29,6 +29,7 @@ var (
 	cvBufferRelease                        func(buf uintptr)
 	cvBufferRetain                         func(buf uintptr) uintptr
 	cvBufferGetAttachment                  func(buf, key, mode uintptr) uintptr
+	cvImageBufferGetDisplaySize            func(buf uintptr) cgSize
 	cvPixelBufferGetWidth                  func(buf uintptr) uint
 	cvPixelBufferGetHeight                 func(buf uintptr) uint
 	cvPixelBufferGetPixelFormat            func(buf uintptr) uint32
@@ -70,6 +71,7 @@ func loadCoreVideo() error {
 		purego.RegisterLibFunc(&cvBufferRelease, cv, "CVBufferRelease")
 		purego.RegisterLibFunc(&cvBufferRetain, cv, "CVBufferRetain")
 		purego.RegisterLibFunc(&cvBufferGetAttachment, cv, "CVBufferGetAttachment")
+		purego.RegisterLibFunc(&cvImageBufferGetDisplaySize, cv, "CVImageBufferGetDisplaySize")
 		purego.RegisterLibFunc(&cvPixelBufferGetWidth, cv, "CVPixelBufferGetWidth")
 		purego.RegisterLibFunc(&cvPixelBufferGetHeight, cv, "CVPixelBufferGetHeight")
 		purego.RegisterLibFunc(&cvPixelBufferGetPixelFormat, cv, "CVPixelBufferGetPixelFormatType")
@@ -106,7 +108,10 @@ func PicturePixelBuffer(buf uintptr) ui.VideoPicture {
 		return ui.VideoPicture{}
 	}
 	w, h := int(cvPixelBufferGetWidth(buf)), int(cvPixelBufferGetHeight(buf))
-	s := &scene.Surface{Native: buf}
+	// Its size in square pixels, which its aspect ratio attachment gives,
+	// fits the picture in its box.
+	size := cvImageBufferGetDisplaySize(buf)
+	s := &scene.Surface{Native: buf, DisplaySize: [2]float32{float32(size.W), float32(size.H)}}
 	switch cvPixelBufferGetPixelFormat(buf) {
 	case cvPixelFormat420v, cvPixelFormat420f:
 		s.Format = scene.SurfaceNV12

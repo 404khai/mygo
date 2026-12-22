@@ -1214,16 +1214,16 @@ func (b *Bitmap) showPicture(pic VideoPicture) {
 		return
 	}
 	b.keepPixels()
+	before := b.displaySize()
 	img := b.img
 	if img.W != p.W || img.H != p.H || img.Surface == nil {
-		resized := b.w != p.W || b.h != p.H
 		img = scene.NewImageRGBA(p.W, p.H, nil)
 		b.img, b.w, b.h, b.levels = img, p.W, p.H, nil
-		if resized {
-			b.resized()
-		}
 	}
 	img.Surface = p.Surface
+	if b.displaySize() != before {
+		b.resized()
+	}
 	if img.Pix != nil {
 		b.videoPix = img.Pix
 	}
