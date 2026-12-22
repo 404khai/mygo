@@ -471,11 +471,8 @@ type Layout struct {
 	// shapes anew from one made before, as in another language.
 	gen uint32
 	// faces is the system's count of the fonts registered when the layout
-	// was made, and fellBack whether a glyph of it drew with a font its
-	// styles do not name, which the system's text stack fell back to for a
-	// glyph the named ones lack: what System.fontStale reads.
-	faces    uint32
-	fellBack bool
+	// was made, which System.fontStale reads.
+	faces uint32
 	// Truncated reports that MaxLines cut the text.
 	Truncated bool
 	// owned marks layouts mutated in place by LayoutInto; LayoutFrom must
@@ -594,7 +591,7 @@ type System struct {
 	fonts map[Style]*Font
 	// faces counts the fonts registered in the system, and registered the
 	// count when one was last registered under each family (lowercased):
-	// they tell which layouts a registration may change (fontsRegistered).
+	// they tell which layouts a registration may change (forgetRegistered).
 	faces      uint64
 	registered map[string]uint32
 	// watchers hear of the fonts that loaded in the background, in
@@ -919,13 +916,12 @@ func (s *System) takeAppFonts() {
 	if len(fonts) == 0 {
 		return
 	}
-	var names []string
 	for _, f := range fonts {
 		// Shared's engine read it already.
 		_ = s.engine().register(f.data, f.family)
-		names = append(names, fontFamiliesOf(f.data, f.family)...)
 	}
-	s.fontsRegistered(names)
+	// Shared registered them, which set appFontsRegistered.
+	appFontsRegistered(s, fonts)
 }
 
 // engine starts the system's text engine on first use.
@@ -1194,8 +1190,30 @@ func (s *System) RegisterFont(data []byte, family string) error {
 	if err := s.engine().register(data, family); err != nil {
 		return err
 	}
-	s.fontsRegistered(fontFamiliesOf(data, family))
+	registeringFonts.Do(func() { appFontsRegistered, layoutFontStale = forgetAppFonts, (*System).staleFont })
+	s.forgetRegistered(fontFamiliesOf(data, family))
 	return nil
+}
+
+// appFontsRegistered and layoutFontStale forget what a registration made
+// and tell which layouts it changed, which RegisterFont sets as it first
+// registers a font: an app that registers none links none of it ("Apps
+// pay only for what they use", AGENTS.md). Until then no font was
+// registered, and no layout is stale.
+var (
+	registeringFonts   sync.Once
+	appFontsRegistered = func(*System, []appFontData) {}
+	layoutFontStale    = func(*System, *Layout) bool { return false }
+)
+
+// forgetAppFonts forgets in s what the app's fonts made, which Shared
+// registered and s takes (takeAppFonts). s.mu is held.
+func forgetAppFonts(s *System, fonts []appFontData) {
+	var names []string
+	for _, f := range fonts {
+		names = append(names, fontFamiliesOf(f.data, f.family)...)
+	}
+	s.forgetRegistered(names)
 }
 
 // fontFamiliesOf returns the families a font file registered under family
@@ -1209,12 +1227,12 @@ func fontFamiliesOf(data []byte, family string) []string {
 	return names
 }
 
-// fontsRegistered forgets what the faces registered under names made: the
+// forgetRegistered forgets what the faces registered under names made: the
 // layouts, fonts and ellipsis widths of the styles that name one of them,
 // and the layouts of styles that drew a glyph from a fallback font, which
 // a face registered now may cover. The layouts of other styles still
 // draw, as they would have. s.mu is held.
-func (s *System) fontsRegistered(names []string) {
+func (s *System) forgetRegistered(names []string) {
 	// The system's families may hold the app's under their own names.
 	s.families, s.listed = nil, false
 	s.familiesGen++
@@ -1246,7 +1264,7 @@ func (s *System) fontsRegistered(names []string) {
 	}
 	for c := s.oldest; c != nil; {
 		next := c.next
-		if s.fontStale(&c.layout) {
+		if s.staleFont(&c.layout) {
 			s.removeLayout(c)
 		}
 		c = next
@@ -1254,24 +1272,28 @@ func (s *System) fontsRegistered(names []string) {
 }
 
 // fontStale reports whether a layout may draw differently since it was
+// made, as a font was registered since (staleFont).
+func (s *System) fontStale(l *Layout) bool {
+	return l.faces != uint32(s.faces) && layoutFontStale(s, l)
+}
+
+// staleFont reports whether a layout may draw differently since it was
 // made: a font was registered under a family it names, or a glyph of it
 // drew with a fallback font, which one registered now may cover.
-func (s *System) fontStale(l *Layout) bool {
+func (s *System) staleFont(l *Layout) bool {
 	if l.faces == uint32(s.faces) {
 		return false
-	}
-	if l.fellBack {
-		return true
 	}
 	if s.familyRegistered(l.Params.Style.Family, l.faces) {
 		return true
 	}
-	for _, sp := range DecodeSpans(l.Params.Spans) {
+	spans := DecodeSpans(l.Params.Spans)
+	for _, sp := range spans {
 		if s.familyRegistered(sp.Family, l.faces) {
 			return true
 		}
 	}
-	return false
+	return s.fellBack(l, l.Params, spans)
 }
 
 // familyRegistered reports whether a font was registered under a family
@@ -2158,28 +2180,53 @@ func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]G
 		}
 	}
 	l.faces = uint32(s.faces)
-	l.fellBack = s.fellBack(l, p, spans)
 }
 
 // fellBack reports whether a glyph of l drew with a font that p's style
 // and its spans do not name, which the system's text stack fell back to
 // for a glyph the named ones lack: a font registered later may cover it.
 func (s *System) fellBack(l *Layout, p Params, spans []Span) bool {
-	named := s.font(p.Style)
-	var spanned []*Font
+	named := []*Font{s.font(p.Style)}
 	for _, sp := range spans {
 		if st := sp.style(p.Style); st != p.Style {
-			spanned = append(spanned, s.font(st))
+			named = append(named, s.font(st))
 		}
 	}
-	for _, line := range l.Lines {
-		for i := range line.Glyphs {
-			if f := line.Glyphs[i].Font; f != nil && f != named && !slices.Contains(spanned, f) {
+	same := func(a, b *Font) bool { return a == b }
+	if fk, ok := s.engine().(faceKeyer); ok {
+		// An engine may make another Font of the same face for a run
+		// than for the style, as Pango does for a context of its own.
+		same = func(a, b *Font) bool {
+			if a == b {
 				return true
 			}
+			if a == nil || b == nil {
+				return false
+			}
+			ka := fk.faceKey(a)
+			return ka != 0 && ka == fk.faceKey(b)
+		}
+	}
+	var last *Font
+	for _, line := range l.Lines {
+		for i := range line.Glyphs {
+			f := line.Glyphs[i].Font
+			if f == nil || f == last {
+				continue
+			}
+			if !slices.ContainsFunc(named, func(n *Font) bool { return same(n, f) }) {
+				return true
+			}
+			last = f
 		}
 	}
 	return false
+}
+
+// faceKeyer is a text engine that tells the face a Font draws with, the
+// same for every Font of it it makes, or 0 when it cannot tell.
+type faceKeyer interface {
+	faceKey(f *Font) uintptr
 }
 
 // tabStop returns the distance between the tab stops of a style, TabSize

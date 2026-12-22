@@ -1784,7 +1784,7 @@ func TestRegisterFontForgetsLayoutsThatFellBack(t *testing.T) {
 	s := newSystem()
 	p := Params{Text: "日本語", Style: Style{Size: 20, Family: "Go Mono"}}
 	l := s.Layout(p)
-	if !l.fellBack {
+	if !s.fellBack(l, p, nil) {
 		t.Skip("no font of the system covers 日本語")
 	}
 	if err := s.RegisterFont(goregular.TTF, "MyGo Test Fallback Unrelated"); err != nil {
